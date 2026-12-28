@@ -1,0 +1,19 @@
+{
+  "name": "alpine-connector",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remote MCP connector that gives Claude full access to a real Alpine Linux environment on Railway",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "express": "^5.2.1",
+    "zod": "^3.25.76"
+  }
+}
