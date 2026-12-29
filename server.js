@@ -5,6 +5,7 @@ import path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { registerTools, WORKSPACE_DIR } from "./tools.js";
+import { renderSite } from "./site.js";
 
 const PORT = Number(process.env.PORT || 8080);
 const PUBLIC_URL = (process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
@@ -150,15 +151,15 @@ app.get("/health", (_req, res) => {
 });
 
 app.get("/", (req, res) => {
-  res.type("html").send(`<!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Alpine Connector</title>
-<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#111}code{background:#f2f2f2;padding:.15rem .35rem;border-radius:4px}</style>
-</head><body>
-<h1>Alpine Connector</h1>
-<p>MCP-коннектор работает. Точка подключения: <code>${escapeHtml(baseUrl(req))}/mcp</code></p>
-<p>Добавь её как custom connector в Claude — при подключении откроется страница входа, где нужно ввести <code>CONNECTOR_TOKEN</code>.</p>
-</body></html>`);
+  res.type("html").send(renderSite(escapeHtml(`${baseUrl(req)}/mcp`)));
+});
+
+// Браузер, открывший /mcp, отправляем на сайт; MCP-клиенты идут дальше.
+app.get("/mcp", (req, res, next) => {
+  if (req.accepts(["json", "text/event-stream", "html"]) === "html") {
+    return res.redirect(302, "/");
+  }
+  next();
 });
 
 // --- OAuth: Protected Resource Metadata (RFC 9728) -------------------------

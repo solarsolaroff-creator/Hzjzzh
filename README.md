@@ -8,7 +8,7 @@ Remote **MCP-коннектор** для Claude (включая приложен
 
 | Инструмент | Назначение |
 |---|---|
-| `exec` | Любая shell-команда (`/bin/sh -c`), cwd, таймаут до 600 с, env |
+| `exec` | Любая shell-команда (`/bin/sh -c`), cwd, таймаут до 230 с, env |
 | `exec_background` | Запуск долгоживущих процессов в фоне (лог в файл) |
 | `bg_list`, `bg_output`, `bg_kill` | Управление фоновыми процессами |
 | `read_file`, `write_file`, `edit_file` | Чтение/запись/точечная замена в файлах |
@@ -108,6 +108,7 @@ curl -s http://localhost:8080/mcp \
 alpine-connector/
 ├── server.js        # Express, OAuth, MCP Streamable HTTP
 ├── tools.js         # MCP-инструменты (exec, файлы, фоновые процессы)
+├── site.js          # Главная страница сайта
 ├── Dockerfile       # alpine:3.22 + Node.js + полезные пакеты
 ├── railway.toml     # конфиг сборки/деплоя Railway
 ├── package.json
