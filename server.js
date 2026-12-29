@@ -487,6 +487,7 @@ function createMcpServer() {
         "Ты подключён к реальному Alpine Linux контейнеру (не симуляция) через MCP. " +
         "Инструмент exec выполняет любые shell-команды (apk add, git, python3, node, curl и т.д.) в /workspace. " +
         "Для долгих процессов (серверы, watchers) используй exec_background + bg_output/bg_list/bg_kill. " +
+        "Команда exec, не успевшая за timeout, уходит в фон и не прерывается: забирай результат через bg_output. " +
         "Файлы в /workspace сохраняются, если в Railway подключён volume к /workspace; " +
         "всё остальное (/, /root, установленные apk-пакеты) живёт до редеплоя/перезапуска контейнера — " +
         "для постоянных пакетов добавляй их в Dockerfile. " +

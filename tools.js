@@ -58,7 +58,8 @@ function resolveCwd(cwd) {
   return dir;
 }
 
-function runCommand({ command, cwd, timeoutMs, env }) {
+// С detachOnTimeout команда по истечении timeoutMs не убивается, а уходит в фон.
+function runCommand({ command, cwd, timeoutMs, env, detachOnTimeout = false }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     let workdir;
@@ -103,9 +104,46 @@ function runCommand({ command, cwd, timeoutMs, env }) {
     let stderr = "";
     let timedOut = false;
     let settled = false;
+    let background = null;
 
-    let graceTimer;
-    const timer = setTimeout(() => {
+    const appendLog = (chunk) => {
+      try {
+        fs.appendFileSync(background.logFile, chunk);
+      } catch (err) {
+        background.error = errorMessage(err);
+      }
+    };
+
+    const moveToBackground = () => {
+      const id = crypto.randomBytes(4).toString("hex");
+      const logFile = path.join(BG_DIR, `${id}.log`);
+      try {
+        fs.mkdirSync(BG_DIR, { recursive: true });
+        fs.writeFileSync(logFile, stdout + stderr);
+      } catch (err) {
+        stderr += `\nНе удалось создать лог фонового процесса: ${errorMessage(err)}`;
+        return false;
+      }
+      background = {
+        id,
+        name: null,
+        pid: child.pid,
+        command,
+        cwd: workdir,
+        startedAt: new Date(startedAt).toISOString(),
+        endedAt: null,
+        logFile,
+        running: true,
+        exitCode: null,
+        signal: null,
+        error: null,
+      };
+      bgProcesses.set(id, background);
+      child.unref();
+      return true;
+    };
+
+    const kill = () => {
       timedOut = true;
       try {
         process.kill(-child.pid, "SIGKILL");
@@ -114,19 +152,24 @@ function runCommand({ command, cwd, timeoutMs, env }) {
           child.kill("SIGKILL");
         } catch {}
       }
-      // Отвязанный процесс (setsid) переживает kill и держит stdout открытым,
-      // из-за чего событие "close" не приходит. Не ждём его.
-      graceTimer = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
-        finish({ exitCode: child.exitCode ?? 128, signal: child.signalCode });
-      }, 1000);
+    };
+
+    const timer = setTimeout(() => {
+      if (!detachOnTimeout) return kill();
+      // Оболочка уже вышла, но вывод держит отвязанный процесс: отдаём результат.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        return finish({ exitCode: child.exitCode ?? 128, signal: child.signalCode });
+      }
+      if (!moveToBackground()) return kill();
+      finish({ exitCode: null, signal: null, backgroundId: background.id });
     }, timeoutMs);
 
     child.stdout.on("data", (chunk) => {
+      if (background) return appendLog(chunk);
       if (stdout.length < MAX_OUTPUT_CHARS * 2) stdout += chunk.toString("utf8");
     });
     child.stderr.on("data", (chunk) => {
+      if (background) return appendLog(chunk);
       if (stderr.length < MAX_OUTPUT_CHARS * 2) stderr += chunk.toString("utf8");
     });
 
@@ -134,7 +177,6 @@ function runCommand({ command, cwd, timeoutMs, env }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(graceTimer);
       resolve({
         cwd: workdir,
         durationMs: Date.now() - startedAt,
@@ -144,6 +186,15 @@ function runCommand({ command, cwd, timeoutMs, env }) {
         ...result,
       });
     };
+
+    child.on("exit", (code, signal) => {
+      if (!background) return;
+      background.running = false;
+      background.exitCode = code;
+      background.signal = signal || null;
+      background.endedAt = new Date().toISOString();
+      appendLog(`\n[процесс завершён: ${signal ? `signal ${signal}` : `exit code ${code}`}]\n`);
+    });
 
     child.on("error", (err) => {
       finish({ exitCode: -1, signal: null, stderr: `${stderr}${errorMessage(err)}` });
@@ -161,7 +212,12 @@ function runCommand({ command, cwd, timeoutMs, env }) {
 function formatExecResult(result) {
   const lines = [];
   lines.push(`cwd: ${result.cwd}`);
-  lines.push(`exit code: ${result.exitCode}${result.signal ? ` (signal ${result.signal})` : ""}`);
+  if (result.backgroundId) {
+    lines.push(`Команда ещё выполняется и переведена в фон, id=${result.backgroundId}. Она не прервана.`);
+    lines.push("Не запускай её повторно: проверяй bg_output, пока running не станет false.");
+  } else {
+    lines.push(`exit code: ${result.exitCode}${result.signal ? ` (signal ${result.signal})` : ""}`);
+  }
   if (result.timedOut) lines.push("ВНИМАНИЕ: превышен таймаут, процесс убит");
   lines.push(`duration: ${result.durationMs} ms`);
   lines.push("");
@@ -258,7 +314,7 @@ export function registerTools(server) {
         "Выполняет команду через /bin/sh -c в реальном Alpine Linux контейнере. " +
         "Можно всё: apk add, git, python3, node, curl, компиляция, скрипты. " +
         "Команда не интерактивная (stdin закрыт). " +
-        `Всё, что может идти дольше ${MAX_EXEC_TIMEOUT_S} с, запускай через exec_background. ` +
+        "Команда, не успевшая за timeout, не убивается, а уходит в фон: результат забирай через bg_output по id. " +
         "ВАЖНО: контейнер перезапускается при редеплое Railway; сохраняй важные файлы в /workspace (если подключён volume).",
       inputSchema: {
         command: z.string().min(1).describe("Shell-команда для выполнения"),
@@ -269,7 +325,7 @@ export function registerTools(server) {
           .min(1)
           .max(600)
           .optional()
-          .describe(`Таймаут в секундах (по умолчанию 60; значения больше ${MAX_EXEC_TIMEOUT_S} урезаются до ${MAX_EXEC_TIMEOUT_S})`),
+          .describe(`Сколько секунд ждать результат перед переводом в фон (по умолчанию 60, не больше ${MAX_EXEC_TIMEOUT_S})`),
         env: z.record(z.string()).optional().describe("Дополнительные переменные окружения"),
       },
     },
@@ -279,6 +335,7 @@ export function registerTools(server) {
         cwd,
         timeoutMs: Math.min(timeout ?? 60, MAX_EXEC_TIMEOUT_S) * 1000,
         env,
+        detachOnTimeout: true,
       });
       if (result.error || result.timedOut) {
         return { content: [{ type: "text", text: formatExecResult(result) }], isError: true };
