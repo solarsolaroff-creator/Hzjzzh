@@ -11,6 +11,9 @@ const BG_DIR = process.env.BG_DIR || "/tmp/alpine-connector-bg";
 const MAX_OUTPUT_CHARS = 200_000;
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 
+// Claude обрывает вызов инструмента примерно через 240 с, поэтому отвечаем раньше.
+const MAX_EXEC_TIMEOUT_S = 230;
+
 const bgProcesses = new Map();
 
 function ok(text) {
@@ -101,6 +104,7 @@ function runCommand({ command, cwd, timeoutMs, env }) {
     let timedOut = false;
     let settled = false;
 
+    let graceTimer;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
@@ -110,6 +114,13 @@ function runCommand({ command, cwd, timeoutMs, env }) {
           child.kill("SIGKILL");
         } catch {}
       }
+      // Отвязанный процесс (setsid) переживает kill и держит stdout открытым,
+      // из-за чего событие "close" не приходит. Не ждём его.
+      graceTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish({ exitCode: child.exitCode ?? 128, signal: child.signalCode });
+      }, 1000);
     }, timeoutMs);
 
     child.stdout.on("data", (chunk) => {
@@ -123,6 +134,7 @@ function runCommand({ command, cwd, timeoutMs, env }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       resolve({
         cwd: workdir,
         durationMs: Date.now() - startedAt,
@@ -245,7 +257,8 @@ export function registerTools(server) {
       description:
         "Выполняет команду через /bin/sh -c в реальном Alpine Linux контейнере. " +
         "Можно всё: apk add, git, python3, node, curl, компиляция, скрипты. " +
-        "Команда не интерактивная (stdin закрыт). Для долгих процессов используй exec_background. " +
+        "Команда не интерактивная (stdin закрыт). " +
+        `Всё, что может идти дольше ${MAX_EXEC_TIMEOUT_S} с, запускай через exec_background. ` +
         "ВАЖНО: контейнер перезапускается при редеплое Railway; сохраняй важные файлы в /workspace (если подключён volume).",
       inputSchema: {
         command: z.string().min(1).describe("Shell-команда для выполнения"),
@@ -256,7 +269,7 @@ export function registerTools(server) {
           .min(1)
           .max(600)
           .optional()
-          .describe("Таймаут в секундах (по умолчанию 60, максимум 600)"),
+          .describe(`Таймаут в секундах (по умолчанию 60; значения больше ${MAX_EXEC_TIMEOUT_S} урезаются до ${MAX_EXEC_TIMEOUT_S})`),
         env: z.record(z.string()).optional().describe("Дополнительные переменные окружения"),
       },
     },
@@ -264,7 +277,7 @@ export function registerTools(server) {
       const result = await runCommand({
         command,
         cwd,
-        timeoutMs: (timeout ?? 60) * 1000,
+        timeoutMs: Math.min(timeout ?? 60, MAX_EXEC_TIMEOUT_S) * 1000,
         env,
       });
       if (result.error || result.timedOut) {

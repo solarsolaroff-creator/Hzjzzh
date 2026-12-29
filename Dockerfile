@@ -32,7 +32,7 @@ ENV NODE_ENV=production \
 WORKDIR /workspace
 
 COPY --from=build /app/node_modules /app/node_modules
-COPY package.json server.js tools.js /app/
+COPY package.json server.js tools.js site.js /app/
 
 EXPOSE 8080
 
